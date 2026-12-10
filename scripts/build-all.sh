@@ -25,5 +25,8 @@ echo "== checksums =="
   for f in *; do [ "$f" = SHA256SUMS.txt ] || sha256sum "$f"; done > SHA256SUMS.txt )
 cat dist/SHA256SUMS.txt
 
+echo "== download/ folder (in-repo GitHub download) =="
+python3 scripts/mkdownload.py
+
 echo "== verify dist =="
 python3 scripts/verify_dist.py

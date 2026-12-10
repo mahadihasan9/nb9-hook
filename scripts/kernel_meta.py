@@ -22,6 +22,12 @@ SYSMAPS = {
     "DROIDSPACES": os.path.join(EARTH, "out-droidspaces", "System.map"),
 }
 
+# modpost writes the module_layout CRC (struct module ABI) here.
+SYMVERS = {
+    "APATCH": os.path.join(EARTH, "out", "Module.symvers"),
+    "DROIDSPACES": os.path.join(EARTH, "out-droidspaces", "Module.symvers"),
+}
+
 UNKNOWN_ID = "unknown-kernel-build"
 
 
@@ -69,4 +75,22 @@ def ids():
     out = {}
     for key, path in VMLINUX.items():
         out[key] = build_id(path) or UNKNOWN_ID
+    return out
+
+
+def layout_crcs():
+    """Return the module_layout CRC of each variant, or None if unavailable."""
+    out = {}
+    for key, path in SYMVERS.items():
+        crc = None
+        try:
+            with open(path, "r", errors="replace") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "module_layout":
+                        crc = int(parts[0], 16)
+                        break
+        except OSError:
+            pass
+        out[key] = crc
     return out

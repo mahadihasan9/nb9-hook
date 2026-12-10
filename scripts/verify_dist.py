@@ -78,6 +78,49 @@ def check_installer(name, blobs):
         print("ok: %s (header %d B, payload %d B)" % (name, off, len(data) - off))
 
 
+def check_download():
+    dl = os.path.join(ROOT, "download")
+    if not os.path.isdir(dl):
+        fail("download/ folder missing (run scripts/mkdownload.py)")
+        return
+    bad = 0
+    for name in sorted(os.listdir(dl)):
+        p = os.path.join(dl, name)
+        if not os.path.isfile(p) or name in ("README.md", "SHA256SUMS.txt"):
+            continue
+        src = os.path.join(DIST, name)
+        if not os.path.exists(src):
+            fail("download/%s is not in dist/" % name)
+            bad += 1
+            continue
+        if open(p, "rb").read() != open(src, "rb").read():
+            fail("download/%s differs from dist/%s (rerun mkdownload.py)"
+                 % (name, name))
+            bad += 1
+    if not bad:
+        print("ok: download/ matches dist/")
+    sums = os.path.join(dl, "SHA256SUMS.txt")
+    if not os.path.exists(sums):
+        fail("download/SHA256SUMS.txt missing")
+        return
+    bad = 0
+    for line in open(sums):
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        want, fname = parts
+        p = os.path.join(dl, fname)
+        if not os.path.exists(p):
+            fail("download/SHA256SUMS.txt lists missing %s" % fname)
+            bad += 1
+            continue
+        if hashlib.sha256(open(p, "rb").read()).hexdigest() != want:
+            fail("download/SHA256SUMS.txt: hash mismatch for %s" % fname)
+            bad += 1
+    if not bad:
+        print("ok: download/SHA256SUMS.txt")
+
+
 def map_names(path):
     names = set()
     for line in read(path).decode("ascii", "replace").splitlines():
@@ -132,6 +175,8 @@ def main():
                 bad += 1
         if not bad:
             print("ok: SHA256SUMS.txt")
+
+    check_download()
 
     if FAIL:
         print("\n%d problem(s)" % len(FAIL))

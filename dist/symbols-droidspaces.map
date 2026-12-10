@@ -1,5 +1,6 @@
 # earth 4.19.325-cip136-st20 DROIDSPACES build
 # loader fallback only; guarded by build-id
+! module_layout_crc 4a4ec870
 ffffff8011213500 T __arch_copy_from_user
 ffffff8011213b40 T __arch_copy_to_user
 ffffff80102b7f10 T __check_object_size
@@ -32,6 +33,7 @@ ffffff8011b6b4a8 T init_mm
 ffffff8011b3da80 T init_task
 ffffff8011c48e80 T input_class
 ffffff8010c7ec40 T input_event
+ffffff8011b26980 T jiffies
 ffffff801029c904 T kfree
 ffffff80119b76f8 T kmalloc_caches
 ffffff801026c5d0 T kmalloc_order_trace

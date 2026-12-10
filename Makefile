@@ -15,6 +15,7 @@ obj-m += qx.o
 # RT / NB9 ABI (Telegram kernel.h): ioctl 601..630 through sys_ioctl.
 nb9-objs := \
 	src/nb9_main.o \
+	src/nb9_entry.o \
 	src/nb9_bp.o \
 	src/nb9_mem.o \
 	src/nb9_proc.o \

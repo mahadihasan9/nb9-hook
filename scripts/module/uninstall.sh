@@ -13,10 +13,12 @@ if [ -f /data/local/tmp/qx/daemon_name ]; then
 	rm -f "/data/$(cat /data/local/tmp/qx/daemon_name)" 2>/dev/null
 fi
 
-if [ -x "$PAY/loader" ]; then
-	"$PAY/loader" -u qx >/dev/null 2>&1
-	"$PAY/loader" -u nb9 >/dev/null 2>&1
-fi
+LDR=/data/local/tmp/.nb9-rt/loader
+mkdir -p /data/local/tmp/.nb9-rt
+cp "$PAY/loader" "$LDR" 2>/dev/null || LDR="$PAY/loader"
+chmod 0755 "$LDR" 2>/dev/null || true
+"$LDR" -u qx >/dev/null 2>&1
+"$LDR" -u nb9 >/dev/null 2>&1
 
 rm -f /dev/.qxnode
 

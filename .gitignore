@@ -7,6 +7,9 @@
 # on a fresh clone.
 !dist/nb9.ko
 !dist/qx.ko
+# Same files are published in download/ for people who do not use releases.
+!download/nb9.ko
+!download/qx.ko
 *.mod
 *.mod.c
 .*.cmd

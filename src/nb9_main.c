@@ -17,6 +17,7 @@
 #include <linux/sched.h>
 #include <linux/err.h>
 #include <linux/delay.h>
+#include <linux/jiffies.h>
 #include <linux/atomic.h>
 #include <linux/mutex.h>
 #include <asm/syscall.h>
@@ -28,11 +29,12 @@
 
 extern const syscall_fn_t sys_call_table[];
 
-static syscall_fn_t nb9_orig_ioctl;
+syscall_fn_t nb9_orig_ioctl;
 static bool nb9_installed;
 static atomic_t nb9_active = ATOMIC_INIT(0);
 
-static long nb9_sys_ioctl(const struct pt_regs *regs);
+extern long nb9_entry(const struct pt_regs *regs);
+long nb9_dispatch_regs(const struct pt_regs *regs);
 
 /* ------------------------------------------------------------------ */
 /* .rodata PTE flip for the single sys_call_table slot                 */
@@ -135,7 +137,7 @@ static int nb9_install_hook(void)
 	if (ret)
 		return ret;
 
-	WRITE_ONCE(*(syscall_fn_t *)slot, nb9_sys_ioctl);
+	WRITE_ONCE(*(syscall_fn_t *)slot, nb9_entry);
 
 	nb9_page_set_writable(slot, false);
 	nb9_installed = true;
@@ -243,28 +245,21 @@ static long nb9_dispatch(unsigned int cmd, u64 arg)
 	}
 }
 
-static long nb9_sys_ioctl(const struct pt_regs *regs)
+long nb9_dispatch_regs(const struct pt_regs *regs)
 {
 	unsigned int cmd = (unsigned int)regs->regs[1];
 	long ret;
 
+	/* Reached only for 601..630 (see nb9_entry.S).  One command at a
+	 * time: the handlers sleep (copy_from_user, access_process_vm) and
+	 * the hook/hide/breakpoint state is not designed for concurrent
+	 * mutation.  The handler runs in process context, so a mutex is
+	 * allowed here.  nb9_exit() waits for this counter before freeing
+	 * the module. */
 	atomic_inc(&nb9_active);
-
-	if (cmd >= OP_CMD_READ && cmd <= OP_CMD_TOUCH_DESTROY) {
-		/* One ioctl at a time: the command handlers sleep (copy_from_user,
-		 * access_process_vm) and the hook/hide/breakpoint state is not
-		 * designed for concurrent mutation.  The handler runs in process
-		 * context, so a mutex is allowed here. */
-		mutex_lock(&nb9_cmd_mutex);
-		ret = nb9_dispatch(cmd, regs->regs[2]);
-		mutex_unlock(&nb9_cmd_mutex);
-		if (ret != -ENOSYS) {
-			atomic_dec(&nb9_active);
-			return ret;
-		}
-	}
-
-	ret = nb9_orig_ioctl(regs);
+	mutex_lock(&nb9_cmd_mutex);
+	ret = nb9_dispatch(cmd, regs->regs[2]);
+	mutex_unlock(&nb9_cmd_mutex);
 	atomic_dec(&nb9_active);
 	return ret;
 }
@@ -277,6 +272,10 @@ static int __init nb9_init(void)
 	int ret;
 
 	NB9_ABI_CHECKS();
+
+	/* nb9_entry.S compares against these literals. */
+	BUILD_BUG_ON(OP_CMD_READ != 601);
+	BUILD_BUG_ON(OP_CMD_TOUCH_DESTROY != 630);
 
 	nb9_proc_init();
 	nb9_gyro_init();
@@ -295,7 +294,8 @@ static int __init nb9_init(void)
 
 static void __exit nb9_exit(void)
 {
-	int i;
+	unsigned long deadline = jiffies + msecs_to_jiffies(30000);
+	bool warned = false;
 
 	/* Stop new calls from entering our text first.  A task that loaded
 	 * the table entry just before the restore is not yet counted, so the
@@ -303,14 +303,17 @@ static void __exit nb9_exit(void)
 	 * loop after the restore, not just once.  Every handler is bounded
 	 * (copy_from_user / access_process_vm / perf), so a long wait is
 	 * only reached if the process is already wedged; we still cap it so
-	 * rmmod can never hang forever. */
+	 * rmmod can never hang forever.  Use a wall-clock deadline: a
+	 * fixed iteration count with msleep(1) stretches to minutes on
+	 * loaded devices because msleep() rounds up to a timer tick. */
 	nb9_uninstall_hook();
-	for (i = 0; i < 30000; i++) {
-		if (!atomic_read(&nb9_active))
-			break;
-		if (i == 5000)
+	while (atomic_read(&nb9_active) && time_before(jiffies, deadline)) {
+		if (!warned &&
+		    time_after(jiffies, deadline - msecs_to_jiffies(25000))) {
 			pr_warn(NB9_NAME ": unload waiting for in-flight ioctl\n");
-		msleep(1);
+			warned = true;
+		}
+		msleep(20);
 	}
 	if (atomic_read(&nb9_active))
 		pr_warn(NB9_NAME ": %d ioctl still active, unloading anyway\n",

@@ -14,14 +14,27 @@ fi
 if [ -f "$OK" ]; then
 	rm -rf "$STATE"
 elif [ -f "$TRIAL" ]; then
-	echo "[nb9-qx] previous boot did not stabilize; disabling" > /dev/kmsg 2>/dev/null
-	touch "$MODDIR/disable" 2>/dev/null || true
-	mkdir -p "$STATE"
-	touch "$STATE/disabled"
-	exit 0
+	# Tolerate one interrupted boot; only a real loop disables the module.
+	if [ -f "$STATE/retry" ]; then
+		echo "[nb9-qx] two failed boots; disabling" > /dev/kmsg 2>/dev/null
+		touch "$MODDIR/disable" 2>/dev/null || true
+		mkdir -p "$STATE"
+		touch "$STATE/disabled"
+		exit 0
+	fi
+	echo "[nb9-qx] previous boot did not stabilize; retrying once" > /dev/kmsg 2>/dev/null
+	touch "$STATE/retry"
+	rm -f "$TRIAL"
 fi
 mkdir -p "$STATE"
 touch "$TRIAL"
+
+# Module installers (APatch in particular) do not preserve the executable bit
+# on payload files, and the module directory may be mounted noexec.  Run a
+# private copy from /data/local/tmp instead.
+LDR="$STATE/loader"
+cp "$PAY/loader" "$LDR" 2>/dev/null || LDR="$PAY/loader"
+chmod 0755 "$LDR" 2>/dev/null || true
 
 i=0
 while [ "$i" -lt 120 ]; do
@@ -47,7 +60,7 @@ if [ -r /sys/kernel/notes ]; then
 fi
 
 # RT and QX must not both own the ioctl path.
-"$PAY/loader" -u nb9 >/dev/null 2>&1 || true
+"$LDR" -u nb9 >/dev/null 2>&1 || true
 
 # Stop an old helper (it keeps the char device open, so rmmod would be EBUSY).
 [ -f "$RUNDIR/qxd.pid" ] && {
@@ -57,14 +70,14 @@ fi
 [ -f "$RUNDIR/daemon_name" ] && {
 	rm -f "/data/$(cat "$RUNDIR/daemon_name")" 2>/dev/null
 }
-"$PAY/loader" -u qx >/dev/null 2>&1 || true
+"$LDR" -u qx >/dev/null 2>&1 || true
 
 load_qx() {
-	"$PAY/loader" $MAPARG "$PAY/qx.ko" && return 0
+	"$LDR" $MAPARG "$PAY/qx.ko" && return 0
 	OLD=$(getenforce 2>/dev/null)
 	[ "$OLD" = "Enforcing" ] || return 1
 	setenforce 0 2>/dev/null || return 1
-	"$PAY/loader" $MAPARG "$PAY/qx.ko" && { setenforce 1 2>/dev/null; return 0; }
+	"$LDR" $MAPARG "$PAY/qx.ko" && { setenforce 1 2>/dev/null; return 0; }
 	setenforce 1 2>/dev/null
 	return 1
 }

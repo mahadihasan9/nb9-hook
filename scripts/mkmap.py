@@ -85,6 +85,7 @@ def main():
         symbols |= elf_undefined(p)
 
     os.makedirs(DIST, exist_ok=True)
+    crcs = kernel_meta.layout_crcs()
     for variant, sysmap in kernel_meta.SYSMAPS.items():
         if not os.path.isfile(sysmap):
             sys.exit("missing System.map: %s" % sysmap)
@@ -101,6 +102,8 @@ def main():
         with open(out, "w") as f:
             f.write("# earth 4.19.325-cip136-st20 %s build\n" % variant)
             f.write("# loader fallback only; guarded by build-id\n")
+            if crcs.get(variant) is not None:
+                f.write("! module_layout_crc %08x\n" % crcs[variant])
             for name in sorted(resolved):
                 f.write("%016x T %s\n" % (resolved[name], name))
         print("%s: %d symbols -> %s" % (variant, len(resolved), out))

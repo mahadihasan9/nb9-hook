@@ -17,7 +17,7 @@ This document lists the failure modes and what the code does about them.
 | `kptr_restrict=2` zeroes `/proc/kallsyms` | loader falls back to `symbols-*.map`, but only when `/sys/kernel/notes` matches the build-id of the image the map came from |
 | `.ko` vermagic mismatch | `init_module` returns `ENOEXEC`/`EINVAL`; loader reports it and exits non-zero before touching kernel state |
 | missing symbol | loader refuses to load (`missing=N`) instead of calling `init_module` with a null address |
-| `MODVERSIONS` CRC mismatch | not an issue: the loader rewrites every imported symbol to an absolute address, bypassing CRC checks for those symbols |
+| `MODVERSIONS` mismatch (`disagrees about version of symbol module_layout`) | the maps carry `! module_layout_crc <hex>` from the target image; the loader rewrites that `__versions` entry before `init_module`. Without a CRC it renames the symbol instead. A wrong map is refused by the build-id check, not by a panic |
 | module already loaded | installers unload the old instance first; `delete_module` uses `O_NONBLOCK` so a busy module returns `EBUSY` instead of blocking |
 
 The loader never writes to the module's text beyond the symbol table entries it
@@ -33,7 +33,11 @@ must relocate, and it does not patch kernel text at all.
   `.data..ro_after_init` and image `.rodata` sections both end up exactly as
   the kernel link created them.
 - `WRITE_ONCE`/`READ_ONCE` are used for the slot.
-- Every other ioctl number is forwarded to the saved original handler.
+- The slot holds `nb9_entry`, an assembly trampoline. Commands 601..630 branch
+  into the module; **every other ioctl tail-branches** to the saved original
+  handler, so a task blocked inside the real handler (binder, input, DRM)
+  never holds a return address into module text — a precondition for ever
+  being able to free that text again.
 - Dispatch happens in process context under `nb9_cmd_mutex`; handlers may sleep.
 - If the hook cannot be installed, `nb9_init` fails and rolls back the kprobes
   it had registered, so a failed load leaves no half-initialised state.
@@ -50,13 +54,16 @@ unregister do_exit kprobe (re-linking hidden tasks first)
 free module
 ```
 
-The drain waits up to 30 s, logging a warning after 5 s. It is capped so a
-process stuck in an uninterruptible sleep cannot hang `rmmod` forever, but the
-cap is long enough that every normal handler has finished. This is the one
-residual race in the design: a task frozen between loading the function pointer
-and entering it for longer than the cap could still call freed code. In
-practice every handler is bounded by `copy_from_user`, `access_process_vm` or
-the perf subsystem, and the window is two instructions wide.
+The drain runs against a 30 s **wall-clock** deadline (`msleep(20)`, warning
+after 5 s left). It is capped so a process stuck in an uninterruptible sleep
+cannot hang `rmmod` forever, but a fixed `msleep(1)` iteration count is not
+used any more: on a loaded device that stretched to minutes (a live unload
+stayed in `Unloading` until the deadline). This is the one residual race in
+the design: a task frozen between loading the function pointer and entering it
+for longer than the cap could still call freed code. In practice every handler
+is bounded by `copy_from_user`, `access_process_vm` or the perf subsystem, and
+the window is two instructions wide — rt tasks and preemption are the only way
+to be descheduled there at all.
 
 ## Hidden processes
 
@@ -120,9 +127,11 @@ The APatch/KernelSU/Magisk zips use a bootloop guard with state under
 - `ok` is written by a background job after 60 s of uptime with the driver
   loaded.
 - On the next boot, a fresh `ok` is consumed and a new trial starts; if `trial`
-  exists without `ok`, the previous boot never stabilised, so the module writes
-  `disable` (both in the module directory and as a local flag) and does not
-  load anything. The device boots normally without the driver.
+  exists without `ok`, the boot is retried once (`retry` marker), because a
+  manual reboot or an unrelated panic must not lock out a working driver.
+  Only a second consecutive failed boot writes `disable` (both in the module
+  directory and as a local flag) and loads nothing. The device boots normally
+  without the driver.
 
 ## When something goes wrong
 

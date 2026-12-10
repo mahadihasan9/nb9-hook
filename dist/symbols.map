@@ -1,5 +1,6 @@
 # earth 4.19.325-cip136-st20 APATCH build
 # loader fallback only; guarded by build-id
+! module_layout_crc bb5409e7
 ffffff80111d2300 T __arch_copy_from_user
 ffffff80111d2940 T __arch_copy_to_user
 ffffff80102b4730 T __check_object_size
@@ -32,6 +33,7 @@ ffffff8011b190e8 T init_mm
 ffffff8011aec080 T init_task
 ffffff8011bf5a38 T input_class
 ffffff8010c68070 T input_event
+ffffff8011ad6980 T jiffies
 ffffff801029a124 T kfree
 ffffff801196bf38 T kmalloc_caches
 ffffff801026adf0 T kmalloc_order_trace
