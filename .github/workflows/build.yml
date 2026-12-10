@@ -66,7 +66,7 @@ jobs:
           set -eux
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu file
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu file zip
 
       # Same flags as scripts/build-loader.sh; only the kernel tree is missing.
       - name: Rebuild loader and qxd
@@ -115,12 +115,25 @@ jobs:
             exit 1
           fi
 
-      - name: Upload the rebuilt helpers
+      # The .ko files in dist/ are committed, so verify can already hand out
+      # a complete, installable zip without a kernel build.  modules/ is only
+      # needed when src/ changed and the .ko files must be rebuilt.
+      - name: Package the driver zip
+        run: |
+          set -eux
+          rm -f nb9-drivers.zip
+          ( cd download && zip -r9 "$GITHUB_WORKSPACE/nb9-drivers.zip" . )
+          unzip -l nb9-drivers.zip
+          sha256sum nb9-drivers.zip
+
+      - name: Upload the rebuilt helpers and the driver zip
         uses: actions/upload-artifact@v4
         with:
-          name: nb9-helpers-${{ github.run_number }}
-          path: build/loader/*
-          retention-days: 14
+          name: nb9-drivers-${{ github.run_number }}
+          path: |
+            build/loader/*
+            nb9-drivers.zip
+          retention-days: 30
           if-no-files-found: error
 
   modules:
@@ -194,9 +207,43 @@ jobs:
       - name: Upload the packages
         uses: actions/upload-artifact@v4
         with:
-          name: nb9-drivers-${{ github.run_number }}
+          name: nb9-modules-${{ github.run_number }}
           path: |
             nb9-hook/dist/
             nb9-hook/download/
           retention-days: 30
           if-no-files-found: error
+
+  # Push a v* tag and the workflow publishes the same files that download/
+  # serves, so users can use a release or the raw links interchangeably.
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Assemble release files
+        run: |
+          set -eux
+          mkdir -p release
+          cp download/nb9.ko download/qx.ko \
+             download/install-rt.sh download/install-qx.sh \
+             download/uninstall-nb9qx.sh \
+             download/nb9-rt-module.zip download/nb9-qx-module.zip \
+             download/symbols-apatch.map download/symbols-droidspaces.map \
+             release/
+          ( cd release && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt )
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
+          fail_on_unmatched_files: false

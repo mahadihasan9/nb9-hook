@@ -203,13 +203,18 @@ it is just not the native pairing).
 ## GitHub Actions (`.github/workflows/build.yml`)
 
 - **verify** — runs on every push and pull request: rebuilds `loader`/`qxd`
-  with the real cross compiler and flags, runs `scripts/verify_dist.py`, and
-  fails if `download/` is stale. No kernel tree needed, about a minute.
+  with the real cross compiler and flags, runs `scripts/verify_dist.py`, fails
+  if `download/` is stale, and uploads **`nb9-drivers.zip`** (everything in
+  `download/`: `.ko` files, installers, module zips, maps, checksums) as the
+  workflow artifact. No kernel tree needed, about a minute.
 - **modules** — manual: *Actions → Build drivers → Run workflow*, tick
   `build_modules`. It clones the earth kernel repository, builds both kernel
   trees in Docker, then runs `scripts/build-all.sh` and uploads `dist/` +
   `download/` as an artifact. A cold run takes 1–2 hours; the base job in the
   earth repository already warms the Docker layer cache.
+- **release** — push a `v*` tag and the workflow attaches the same files
+  (`.ko`, installers, module zips, maps, `SHA256SUMS.txt`) to a GitHub release,
+  exactly like the kernel repository does.
 
 You can still build everything locally with `./scripts/build-all.sh` (same
 steps, same Docker image).
