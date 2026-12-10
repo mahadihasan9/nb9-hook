@@ -1,0 +1,199 @@
+# GitHub Actions for nb9-hook.
+#
+# Two independent jobs:
+#
+#   verify  (push / pull request / manual) — always runs and is fast:
+#           * rebuilds the freestanding aarch64 helpers from source, with the
+#             exact flags scripts/build-loader.sh uses, so a broken loader.c
+#             or qxd.c is caught without a kernel tree,
+#           * runs scripts/verify_dist.py (installer payloads, symbol maps,
+#             checksums, download/ freshness),
+#           * proves download/ is byte-identical to a fresh mkdownload run,
+#             so the files GitHub serves are exactly the tested ones.
+#
+#   modules (manual, ~1-2 h) — builds nb9.ko/qx.ko and the maps for real:
+#           * clones the sibling earth-kernel-fix-apatch repository, builds
+#             its toolchain image and both kernel trees (out/ and
+#             out-droidspaces/), because the fallback symbol maps, the
+#             module_layout CRC directives and modversions all come from those
+#             trees,
+#           * runs scripts/build-all.sh (modules -> loader -> maps -> installers
+#             -> zips -> download/ -> verification) and uploads dist/.
+#
+# Why no automatic modules build: it needs the ~1.4 GB kernel tree plus two
+# full kernel compiles.  Run it from Actions -> Build drivers -> Run workflow
+# and tick "build_modules" when you changed src/ or need fresh .ko files.
+name: Build drivers
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_modules:
+        description: "build nb9.ko/qx.ko against the earth kernel (slow, ~1-2 h)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  KERNEL_REPO: https://github.com/mahadihasan9/earth-kernel-fix-apatch.git
+
+jobs:
+  verify:
+    name: Verify userspace helpers and dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Cross toolchain
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu file
+
+      # Same flags as scripts/build-loader.sh; only the kernel tree is missing.
+      - name: Rebuild loader and qxd
+        run: |
+          set -eux
+          CFLAGS='-static -nostdlib -ffreestanding -fno-stack-protector -fno-pie -no-pie -Os -s -Wall -Wextra'
+          mkdir -p build/loader
+          aarch64-linux-gnu-gcc $CFLAGS -o build/loader/loader loader/loader.c
+          aarch64-linux-gnu-gcc $CFLAGS -o build/loader/qxd    loader/qxd.c
+          file build/loader/loader build/loader/qxd
+          # Freestanding: must not import libc.
+          if aarch64-linux-gnu-readelf -d build/loader/loader | grep -q NEEDED; then
+            echo "loader unexpectedly links against libc" >&2
+            exit 1
+          fi
+          aarch64-linux-gnu-readelf -h build/loader/qxd | grep -E 'Class:|Type:'
+
+      - name: Check shell syntax
+        run: |
+          set -eux
+          for f in scripts/*.sh scripts/module/*.sh dist/*.sh; do
+            [ -f "$f" ] || continue
+            sh -n "$f"
+          done
+
+      - name: Check Python scripts
+        run: |
+          set -eux
+          python3 -m py_compile scripts/*.py
+          rm -rf scripts/__pycache__
+
+      - name: Verify dist/ (installers, maps, checksums)
+        run: python3 scripts/verify_dist.py
+
+      # The published copies must never drift from dist/.  mkdownload.py is
+      # deterministic; if it changes a file the download/ folder was stale.
+      - name: Check download/ is up to date
+        run: |
+          set -eux
+          python3 scripts/mkdownload.py
+          if ! git diff --exit-code -- download/; then
+            echo "download/ was stale; commit the result of scripts/mkdownload.py" >&2
+            exit 1
+          fi
+
+      - name: Upload the rebuilt helpers
+        uses: actions/upload-artifact@v4
+        with:
+          name: nb9-helpers-${{ github.run_number }}
+          path: build/loader/*
+          retention-days: 14
+          if-no-files-found: error
+
+  modules:
+    name: Build modules against earth kernel
+    if: github.event_name == 'workflow_dispatch' && inputs.build_modules
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Check out nb9-hook
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          path: nb9-hook
+
+      # scripts/build.sh and scripts/mkmap.py expect the kernel checkout as a
+      # sibling of this repository.
+      - name: Clone the earth kernel repository
+        run: |
+          set -eux
+          git clone --depth 1 "$KERNEL_REPO" "$GITHUB_WORKSPACE/earth-kernel-fix-apatch"
+
+      - name: Free disk space
+        run: |
+          set -eux
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker builder prune -af --filter until=24h || true
+          df -h /
+
+      - name: Docker daemon
+        run: |
+          set -eux
+          if ! docker info >/dev/null 2>&1; then
+            sudo service docker start || true
+            for _ in $(seq 1 30); do
+              docker info >/dev/null 2>&1 && break
+              sleep 2
+            done
+          fi
+          docker version
+
+      - name: Build the toolchain image
+        working-directory: earth-kernel-fix-apatch
+        run: ./build.sh image
+
+      # The module is loaded on the Droidspaces kernel on this device, so the
+      # module and its CRC must be built against out-droidspaces/.  out/ is
+      # still configured and built because scripts/mkmap.py needs both
+      # System.map/vmlinux/Module.symvers pairs for the two maps.
+      - name: Configure and build both kernel variants
+        working-directory: earth-kernel-fix-apatch
+        run: |
+          set -eux
+          OUT=out ./build.sh defconfig configs/apatch.fragment
+          OUT=out ./build.sh build Image.gz
+          OUT=out-droidspaces ./build.sh defconfig \
+            configs/apatch.fragment configs/droidspaces.fragment
+          OUT=out-droidspaces ./build.sh build Image.gz
+
+      - name: Build modules, maps, installers, zips and download/
+        working-directory: nb9-hook
+        env:
+          OUT_HOST: ${{ github.workspace }}/earth-kernel-fix-apatch/out-droidspaces
+          KDIR_HOST: ${{ github.workspace }}/earth-kernel-fix-apatch/android_kernel_xiaomi_earth
+        run: |
+          set -eux
+          KDIR_HOST="$KDIR_HOST" OUT_HOST="$OUT_HOST" ./scripts/build-all.sh
+          sha256sum dist/* download/*
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: nb9-drivers-${{ github.run_number }}
+          path: |
+            nb9-hook/dist/
+            nb9-hook/download/
+          retention-days: 30
+          if-no-files-found: error

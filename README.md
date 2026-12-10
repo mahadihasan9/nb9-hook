@@ -194,7 +194,25 @@ python3 scripts/verify_dist.py # payload/map/checksum self-check (no device need
 
 The fallback maps are regenerated from
 `../earth-kernel-fix-apatch/out{,-droidspaces}/System.map`; build-ids come from
-the matching `vmlinux` files (`scripts/kernel_meta.py`).
+the matching `vmlinux` files (`scripts/kernel_meta.py`). The device runs the
+Droidspaces kernel, so loadable modules for it are built with
+`OUT_HOST=../earth-kernel-fix-apatch/out-droidspaces ./scripts/build.sh` (the
+loader also patches the `module_layout` CRC, so an `out/` build still loads —
+it is just not the native pairing).
+
+## GitHub Actions (`.github/workflows/build.yml`)
+
+- **verify** — runs on every push and pull request: rebuilds `loader`/`qxd`
+  with the real cross compiler and flags, runs `scripts/verify_dist.py`, and
+  fails if `download/` is stale. No kernel tree needed, about a minute.
+- **modules** — manual: *Actions → Build drivers → Run workflow*, tick
+  `build_modules`. It clones the earth kernel repository, builds both kernel
+  trees in Docker, then runs `scripts/build-all.sh` and uploads `dist/` +
+  `download/` as an artifact. A cold run takes 1–2 hours; the base job in the
+  earth repository already warms the Docker layer cache.
+
+You can still build everything locally with `./scripts/build-all.sh` (same
+steps, same Docker image).
 
 ## Built-in fallback images
 
