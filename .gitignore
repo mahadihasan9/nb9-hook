@@ -1,0 +1,24 @@
+# Build artifacts of the out-of-tree modules.  The deliverables that should be
+# committed live in dist/ and loader/ (the two static userspace binaries are
+# rebuilt by scripts/build-loader.sh, but their sources live here too).
+*.o
+*.ko
+# ...except the two packaged modules, so dist/SHA256SUMS.txt can be verified
+# on a fresh clone.
+!dist/nb9.ko
+!dist/qx.ko
+*.mod
+*.mod.c
+.*.cmd
+*.symvers
+modules.order
+.tmp_versions/
+Module.symvers
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Editor / OS noise
+.DS_Store
+*.swp

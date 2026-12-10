@@ -1,0 +1,103 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: MIT
+# Self-extracting installer for the RT / NB9 driver (ioctl 601..630).
+# Run as root:  sh install-rt.sh
+set -e
+
+MOD=nb9
+KIND="RT / NB9 601..630"
+DIR=/data/local/tmp/nb9
+PAYLOAD_OFFSET=@OFF@
+LOADER_LEN=@LL@
+KO_LEN=@LK@
+QXD_LEN=@LQ@
+
+say() { echo "[nb9-rt] $*"; }
+die() { echo "[nb9-rt] $*" >&2; exit 1; }
+
+[ "$(id -u)" = "0" ] || die "run as root (su -c 'sh $0')"
+mkdir -p "$DIR"
+
+say "extracting loader and $MOD.ko"
+dd if="$0" of="$DIR/loader" bs=1 skip=$((PAYLOAD_OFFSET)) count=$((LOADER_LEN)) 2>/dev/null
+dd if="$0" of="$DIR/$MOD.ko" bs=1 skip=$((PAYLOAD_OFFSET + LOADER_LEN)) count=$((KO_LEN)) 2>/dev/null
+chmod 755 "$DIR/loader"
+
+cat > "$DIR/symbols-apatch.map" <<'SYMBOLMAP_APATCH_EOF'
+@SYMBOLMAP_APATCH@
+SYMBOLMAP_APATCH_EOF
+
+cat > "$DIR/symbols-droidspaces.map" <<'SYMBOLMAP_DROIDSPACES_EOF'
+@SYMBOLMAP_DROIDSPACES@
+SYMBOLMAP_DROIDSPACES_EOF
+
+cat > /data/local/tmp/uninstall-nb9qx.sh <<'UNINSTALL_EOF'
+@UNINSTALL@
+UNINSTALL_EOF
+chmod 755 /data/local/tmp/uninstall-nb9qx.sh
+
+# kallsyms must show real addresses to root.  APatch/KernelPatch usually
+# leaves this at 0; set it if we are allowed to.
+if [ -w /proc/sys/kernel/kptr_restrict ]; then
+	echo 0 > /proc/sys/kernel/kptr_restrict 2>/dev/null || true
+fi
+
+# The bundled map is only valid for the exact boot image it was generated
+# from.  Use it only when the live kernel's build-id matches, so a different
+# kernel can never be pointed at the wrong addresses.
+MAPARG=
+if [ -r /sys/kernel/notes ]; then
+	LIVE_ID=$(od -An -tx1 -v /sys/kernel/notes 2>/dev/null | tr -d ' \n')
+	case "$LIVE_ID" in
+	*@BUILDID_APATCH@*)
+		MAPARG="--fallback $DIR/symbols-apatch.map"
+		;;
+	*@BUILDID_DROIDSPACES@*)
+		MAPARG="--fallback $DIR/symbols-droidspaces.map"
+		;;
+	esac
+fi
+
+# Only one of the two families may own the ioctl path at a time.
+# Stop the QX helper first (it holds the char device open).
+if [ -f /data/local/tmp/qx/qxd.pid ]; then
+	kill "$(cat /data/local/tmp/qx/qxd.pid)" 2>/dev/null || true
+	sleep 1
+fi
+if [ -f /data/local/tmp/qx/daemon_name ]; then
+	rm -f "/data/$(cat /data/local/tmp/qx/daemon_name)" 2>/dev/null || true
+fi
+"$DIR/loader" -u qx >/dev/null 2>&1 || true
+"$DIR/loader" -u "$MOD" >/dev/null 2>&1 || true
+
+if "$DIR/loader" --probe-rt >/dev/null 2>&1; then
+	echo "$KIND (built into the running kernel)" > "$DIR/kind"
+	say "the RT driver is already active in this kernel"
+	say "nothing to load; the hook is provided by the boot image"
+	say "uninstall helper: sh /data/local/tmp/uninstall-nb9qx.sh"
+	exit 0
+fi
+
+load_rt() {
+	"$DIR/loader" $MAPARG "$DIR/$MOD.ko" && return 0
+	# Android SELinux can deny init_module even for uid 0.  Retry with
+	# permissive and put the policy back immediately after loading.
+	OLD=$(getenforce 2>/dev/null)
+	[ "$OLD" = "Enforcing" ] || return 1
+	setenforce 0 2>/dev/null || return 1
+	say "retrying with SELinux permissive"
+	if "$DIR/loader" $MAPARG "$DIR/$MOD.ko"; then
+		setenforce 1 2>/dev/null
+		return 0
+	fi
+	setenforce 1 2>/dev/null
+	return 1
+}
+
+say "loading $KIND"
+load_rt || die "load failed (see loader output: SELinux, kptr_restrict or vermagic)"
+
+echo "$KIND" > "$DIR/kind"
+
+say "done. unload with: sh /data/local/tmp/uninstall-nb9qx.sh"
+exit 0

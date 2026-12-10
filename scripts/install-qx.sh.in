@@ -1,0 +1,137 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: MIT
+# Self-extracting installer for the QX driver (char device, ioctl 0x800..0x812).
+# Run as root:  sh install-qx.sh
+set -e
+
+MOD=qx
+KIND="QX 0x800..0x812 (char device)"
+DIR=/data/local/tmp/qx
+PAYLOAD_OFFSET=@OFF@
+LOADER_LEN=@LL@
+KO_LEN=@LK@
+QXD_LEN=@LQ@
+
+say() { echo "[qx] $*"; }
+die() { echo "[qx] $*" >&2; exit 1; }
+
+[ "$(id -u)" = "0" ] || die "run as root (su -c 'sh $0')"
+mkdir -p "$DIR"
+
+say "extracting loader, qx.ko and qxd"
+dd if="$0" of="$DIR/loader" bs=1 skip=$((PAYLOAD_OFFSET)) count=$((LOADER_LEN)) 2>/dev/null
+dd if="$0" of="$DIR/$MOD.ko" bs=1 skip=$((PAYLOAD_OFFSET + LOADER_LEN)) count=$((KO_LEN)) 2>/dev/null
+dd if="$0" of="$DIR/qxd" bs=1 skip=$((PAYLOAD_OFFSET + LOADER_LEN + KO_LEN)) count=$((QXD_LEN)) 2>/dev/null
+chmod 755 "$DIR/loader" "$DIR/qxd"
+
+cat > "$DIR/symbols-apatch.map" <<'SYMBOLMAP_APATCH_EOF'
+@SYMBOLMAP_APATCH@
+SYMBOLMAP_APATCH_EOF
+
+cat > "$DIR/symbols-droidspaces.map" <<'SYMBOLMAP_DROIDSPACES_EOF'
+@SYMBOLMAP_DROIDSPACES@
+SYMBOLMAP_DROIDSPACES_EOF
+
+cat > /data/local/tmp/uninstall-nb9qx.sh <<'UNINSTALL_EOF'
+@UNINSTALL@
+UNINSTALL_EOF
+chmod 755 /data/local/tmp/uninstall-nb9qx.sh
+
+if [ -w /proc/sys/kernel/kptr_restrict ]; then
+	echo 0 > /proc/sys/kernel/kptr_restrict 2>/dev/null || true
+fi
+
+MAPARG=
+if [ -r /sys/kernel/notes ]; then
+	LIVE_ID=$(od -An -tx1 -v /sys/kernel/notes 2>/dev/null | tr -d ' \n')
+	case "$LIVE_ID" in
+	*@BUILDID_APATCH@*)
+		MAPARG="--fallback $DIR/symbols-apatch.map"
+		;;
+	*@BUILDID_DROIDSPACES@*)
+		MAPARG="--fallback $DIR/symbols-droidspaces.map"
+		;;
+	esac
+fi
+
+# The RT family owns sys_call_table[__NR_ioctl]; never run both.
+if [ -f /data/local/tmp/nb9/kind ]; then
+	"$DIR/loader" -u nb9 >/dev/null 2>&1 || true
+	rm -f /data/local/tmp/nb9/kind
+fi
+
+# Re-load cleanly if a previous instance is still around.
+if [ -f "$DIR/qxd.pid" ]; then
+	kill "$(cat "$DIR/qxd.pid")" 2>/dev/null || true
+	sleep 1
+fi
+if [ -f "$DIR/daemon_name" ]; then
+	rm -f "/data/$(cat "$DIR/daemon_name")" 2>/dev/null || true
+fi
+"$DIR/loader" -u qx >/dev/null 2>&1 || true
+
+# register_chrdev() shows up in /proc/devices as "<major> qx".  If it is
+# already there after unloading qx.ko, the image has the driver built in.
+MAJOR=$(awk '$2 == "qx" { print $1; exit }' /proc/devices)
+
+load_qx() {
+	"$DIR/loader" $MAPARG "$DIR/$MOD.ko" && return 0
+	OLD=$(getenforce 2>/dev/null)
+	[ "$OLD" = "Enforcing" ] || return 1
+	setenforce 0 2>/dev/null || return 1
+	say "retrying with SELinux permissive"
+	if "$DIR/loader" $MAPARG "$DIR/$MOD.ko"; then
+		setenforce 1 2>/dev/null
+		return 0
+	fi
+	setenforce 1 2>/dev/null
+	return 1
+}
+
+if [ -n "$MAJOR" ]; then
+	if grep -q '^qx ' /proc/modules 2>/dev/null; then
+		# The old qx.ko could not be removed (still open).  Reuse it
+		# instead of registering a second "qx" major.
+		say "qx module is still loaded; reusing it"
+		BUILTIN=0
+	else
+		say "QX char device already provided by the running kernel"
+		BUILTIN=1
+	fi
+else
+	say "loading $KIND"
+	load_qx || die "load failed (see loader output: SELinux, kptr_restrict or vermagic)"
+	MAJOR=$(awk '$2 == "qx" { print $1; exit }' /proc/devices)
+	BUILTIN=0
+fi
+[ -n "$MAJOR" ] || die "kernel did not register the qx device"
+
+NODE=/dev/.qxnode
+rm -f "$NODE"
+mknod "$NODE" c "$MAJOR" 0 || die "mknod failed"
+chmod 600 "$NODE"
+
+# Six lowercase letters, exactly what the QX client looks for in
+# /proc/*/exe ("/data/[a-z]{6} (deleted)").
+NAME=$(head -c 4096 /dev/urandom | tr -dc 'a-z' | head -c 6)
+[ ${#NAME} -eq 6 ] || NAME=qxdrvz
+cp "$DIR/qxd" "/data/$NAME"
+chmod 755 "/data/$NAME"
+"/data/$NAME" "$NODE" &
+DPID=$!
+echo "$DPID" > "$DIR/qxd.pid"
+echo "$NAME" > "$DIR/daemon_name"
+rm -f "/data/$NAME"
+if [ "$BUILTIN" = "1" ]; then
+	echo "$KIND (built-in, major $MAJOR, helper pid $DPID)" > "$DIR/kind"
+else
+	echo "$KIND (major $MAJOR, helper pid $DPID)" > "$DIR/kind"
+fi
+
+sleep 1
+if ! kill -0 "$DPID" 2>/dev/null; then
+	die "qxd helper died; the QX client cannot discover the driver"
+fi
+
+say "done. unload with: sh /data/local/tmp/uninstall-nb9qx.sh"
+exit 0
