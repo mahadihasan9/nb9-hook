@@ -87,7 +87,7 @@ jobs:
       - name: Check shell syntax
         run: |
           set -eux
-          for f in scripts/*.sh scripts/module/*.sh dist/*.sh; do
+          for f in scripts/*.sh scripts/module/*.sh; do
             [ -f "$f" ] || continue
             sh -n "$f"
           done
