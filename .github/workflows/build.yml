@@ -84,10 +84,13 @@ jobs:
           fi
           aarch64-linux-gnu-readelf -h build/loader/qxd | grep -E 'Class:|Type:'
 
+      # dist/install-*.sh are self-extracting: a shell header followed by a
+      # binary payload, so `sh -n` on the whole file is invalid by design.
+      # verify_dist.py already parses only the header and runs `sh -n` on it.
       - name: Check shell syntax
         run: |
           set -eux
-          for f in scripts/*.sh scripts/module/*.sh dist/*.sh; do
+          for f in scripts/*.sh scripts/module/*.sh; do
             [ -f "$f" ] || continue
             sh -n "$f"
           done
