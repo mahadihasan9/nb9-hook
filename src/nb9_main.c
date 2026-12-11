@@ -139,7 +139,8 @@ static int nb9_install_hook(void)
 
 	WRITE_ONCE(*(syscall_fn_t *)slot, nb9_entry);
 
-	nb9_page_set_writable(slot, false);
+	if (nb9_page_set_writable(slot, false))
+		pr_err(NB9_NAME ": .rodata left writable after install\n");
 	nb9_installed = true;
 	return 0;
 }
@@ -153,7 +154,10 @@ static void nb9_uninstall_hook(void)
 
 	if (nb9_page_set_writable(slot, true) == 0) {
 		WRITE_ONCE(*(syscall_fn_t *)slot, nb9_orig_ioctl);
-		nb9_page_set_writable(slot, false);
+		if (nb9_page_set_writable(slot, false)) {
+			pr_err(NB9_NAME ": .rodata restore failed, retrying\n");
+			nb9_page_set_writable(slot, false);
+		}
 	}
 	nb9_installed = false;
 }
@@ -307,6 +311,14 @@ static void __exit nb9_exit(void)
 	 * fixed iteration count with msleep(1) stretches to minutes on
 	 * loaded devices because msleep() rounds up to a timer tick. */
 	nb9_uninstall_hook();
+	synchronize_sched();
+
+	/* A task may have fetched the old table entry just before the
+	 * restore and not yet reached nb9_dispatch_regs().  Give it a short
+	 * grace window so nb9_active reflects it before the wait loop below
+	 * decides there is nothing in flight. */
+	msleep(100);
+
 	while (atomic_read(&nb9_active) && time_before(jiffies, deadline)) {
 		if (!warned &&
 		    time_after(jiffies, deadline - msecs_to_jiffies(25000))) {

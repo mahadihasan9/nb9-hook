@@ -29,6 +29,9 @@
 #include <linux/string.h>
 #include <linux/dcache.h>
 #include <linux/mutex.h>
+#include <linux/atomic.h>
+#include <linux/jiffies.h>
+#include <linux/delay.h>
 
 #include "nb9.h"
 
@@ -59,6 +62,8 @@ struct qx_module_base {
 
 static int qx_major = -1;
 static bool qx_key_seen;
+static atomic_t qx_active = ATOMIC_INIT(0);
+static bool qx_dying;
 
 /* ------------------------------------------------------------------ */
 /* OP_MODULE_BASE (24-byte variant)                                    */
@@ -187,9 +192,16 @@ static long qx_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	long ret;
 
+	atomic_inc(&qx_active);
+	if (READ_ONCE(qx_dying)) {
+		atomic_dec(&qx_active);
+		return -ENODEV;
+	}
+
 	mutex_lock(&nb9_cmd_mutex);
 	ret = qx_do_ioctl(cmd, arg);
 	mutex_unlock(&nb9_cmd_mutex);
+	atomic_dec(&qx_active);
 	return ret;
 }
 
@@ -226,11 +238,27 @@ static int __init qx_init(void)
 
 static void __exit qx_exit(void)
 {
+	unsigned long deadline = jiffies + msecs_to_jiffies(30000);
+
+	/* Stop new ioctls (including ones on already-open fds), then drop
+	 * the device before freeing any shared state. */
+	WRITE_ONCE(qx_dying, true);
+	if (qx_major >= 0)
+		unregister_chrdev(qx_major, "qx");
+
+	while (atomic_read(&qx_active) && time_before(jiffies, deadline))
+		msleep(20);
+	if (atomic_read(&qx_active))
+		pr_warn("qx: %d ioctl still active, unloading anyway\n",
+			atomic_read(&qx_active));
+	synchronize_sched();
+
+	mutex_lock(&nb9_cmd_mutex);
 	nb9_bp_clear(false, false);
 	nb9_gyro_exit();
 	nb9_proc_exit();
-	if (qx_major >= 0)
-		unregister_chrdev(qx_major, "qx");
+	mutex_unlock(&nb9_cmd_mutex);
+	qx_major = -1;
 	pr_info("qx: unloaded\n");
 }
 
